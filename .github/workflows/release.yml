@@ -42,15 +42,18 @@ jobs:
           }
 
           beforeSettings { settings ->
+              settings.pluginManagement.repositories.google()
               settings.pluginManagement.repositories.maven {
                   name = "GoogleMavenCentralMirror"
                   url = URI.create(GOOGLE_MAVEN_MIRROR)
               }
+              settings.pluginManagement.repositories.gradlePluginPortal()
               reescreverMavenCentral(settings.pluginManagement.repositories)
               reescreverMavenCentral(settings.dependencyResolutionManagement.repositories)
           }
 
           allprojects {
+              buildscript.repositories.google()
               buildscript.repositories.maven {
                   name = "GoogleMavenCentralMirror"
                   url = URI.create(GOOGLE_MAVEN_MIRROR)
