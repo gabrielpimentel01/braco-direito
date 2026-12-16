@@ -30,11 +30,7 @@ jobs:
 
           def GOOGLE_MAVEN_MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/"
 
-          def aplicarMirror = { repos ->
-              repos.maven {
-                  name = "GoogleMavenCentralMirror"
-                  url = URI.create(GOOGLE_MAVEN_MIRROR)
-              }
+          def reescreverMavenCentral = { repos ->
               repos.all { repo ->
                   if (repo instanceof MavenArtifactRepository && repo.url != null) {
                       def u = repo.url.toString()
@@ -46,12 +42,21 @@ jobs:
           }
 
           beforeSettings { settings ->
-              aplicarMirror(settings.pluginManagement.repositories)
+              settings.pluginManagement.repositories.maven {
+                  name = "GoogleMavenCentralMirror"
+                  url = URI.create(GOOGLE_MAVEN_MIRROR)
+              }
+              reescreverMavenCentral(settings.pluginManagement.repositories)
+              reescreverMavenCentral(settings.dependencyResolutionManagement.repositories)
           }
 
           allprojects {
-              aplicarMirror(buildscript.repositories)
-              aplicarMirror(repositories)
+              buildscript.repositories.maven {
+                  name = "GoogleMavenCentralMirror"
+                  url = URI.create(GOOGLE_MAVEN_MIRROR)
+              }
+              reescreverMavenCentral(buildscript.repositories)
+              reescreverMavenCentral(repositories)
           }
           EOF
 
