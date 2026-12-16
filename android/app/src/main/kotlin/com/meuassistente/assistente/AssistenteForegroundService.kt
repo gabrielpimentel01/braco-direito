@@ -25,6 +25,9 @@ class AssistenteForegroundService : Service() {
 
         @Volatile
         var canceladoPelaNotificacao: Boolean = false
+
+        @Volatile
+        var emExecucao: Boolean = false
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -36,6 +39,7 @@ class AssistenteForegroundService : Service() {
         when (acao) {
             ACTION_START -> {
                 canceladoPelaNotificacao = false
+                emExecucao = true
                 garantirCanal()
                 val notificacao = criarNotificacao(texto)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -55,15 +59,22 @@ class AssistenteForegroundService : Service() {
             }
             ACTION_STOP_USER -> {
                 canceladoPelaNotificacao = true
+                emExecucao = false
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
             ACTION_STOP -> {
+                emExecucao = false
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        emExecucao = false
+        super.onDestroy()
     }
 
     private fun garantirCanal() {

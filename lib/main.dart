@@ -65,6 +65,17 @@ class _AssistenteHomePageState extends State<AssistenteHomePage>
   String _ultimaResposta = '';
   final List<String> _logs = [];
 
+  // Estado do Guardião (auto-update)
+  String _versaoAtual = '...';
+  int _codigoAtual = 0;
+  bool _autoUpdateAtivo = true;
+  String _ultimoStatusGuardiao = '';
+  String _versaoBloqueada = '';
+  bool _checandoUpdate = false;
+  bool _instalandoUpdate = false;
+  String? _versaoRemotaDisponivel;
+  int? _codigoRemotoDisponivel;
+
   @override
   void initState() {
     super.initState();
@@ -75,10 +86,24 @@ class _AssistenteHomePageState extends State<AssistenteHomePage>
 
   Future<void> _inicializar() async {
     await _carregarPreferencias();
+
+    // Confirma para o Guardião que Flutter + Dart iniciaram sem crash
+    final modoSaude =
+        await _channel.invokeMethod<bool>('ehChecagemSaude') ?? false;
+    await _channel.invokeMethod<bool>('confirmarSaudeVersao');
+
     await _atualizarStatus();
+    await _carregarStatusGuardiao();
+    if (_autoUpdateAtivo) {
+      await _channel.invokeMethod('configurarAutoUpdate', {'ativo': true});
+    }
+
     if (!_acessibilidadeAtiva && _statusShizuku == 'PERMITIDO') {
       await _garantirAcessibilidade();
     }
+
+    if (modoSaude) return;
+
     await _channel.invokeMethod('pedirNotificacao');
     await Future.delayed(const Duration(milliseconds: 350));
     final gatilho =
@@ -111,6 +136,7 @@ class _AssistenteHomePageState extends State<AssistenteHomePage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _atualizarStatus();
+      _carregarStatusGuardiao();
     }
   }
 
@@ -131,6 +157,108 @@ class _AssistenteHomePageState extends State<AssistenteHomePage>
     try {
       await _channel.invokeMethod('falar', {'texto': texto.trim()});
     } catch (_) {}
+  }
+
+  Future<void> _carregarStatusGuardiao() async {
+    try {
+      final res = await _channel.invokeMapMethod<String, dynamic>(
+        'statusGuardiao',
+      );
+      if (!mounted || res == null) return;
+      setState(() {
+        _versaoAtual = (res['versaoAtual'] ?? '...').toString();
+        _codigoAtual = (res['codigoAtual'] as num?)?.toInt() ?? 0;
+        _autoUpdateAtivo = res['autoUpdateAtivo'] != false;
+        _ultimoStatusGuardiao = (res['ultimoStatus'] ?? '').toString();
+        _versaoBloqueada = (res['versaoBloqueada'] ?? '').toString();
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _alternarAutoUpdate(bool ativo) async {
+    try {
+      await _channel.invokeMethod('configurarAutoUpdate', {'ativo': ativo});
+      if (!mounted) return;
+      setState(() => _autoUpdateAtivo = ativo);
+      _log(
+        ativo
+            ? 'Guardião agendado (Wi-Fi + tela apagada a cada 6h).'
+            : 'Atualização automática em segundo plano desativada.',
+      );
+    } catch (e) {
+      _log('Erro ao configurar Guardião: $e');
+    }
+  }
+
+  Future<void> _verificarAtualizacao() async {
+    if (_checandoUpdate || _instalandoUpdate) return;
+    setState(() => _checandoUpdate = true);
+    _log('Guardião: consultando GitHub Releases...');
+    try {
+      final res = await _channel.invokeMapMethod<String, dynamic>(
+        'verificarAtualizacao',
+      );
+      if (!mounted || res == null) return;
+
+      if (res['ok'] != true) {
+        _log('Guardião: ${res['erro'] ?? 'falha ao consultar'}');
+        return;
+      }
+
+      if (res['bloqueada'] == true) {
+        _log(
+          'Guardião: v${res['versaoRemota']} está bloqueada por rollback anterior.',
+        );
+        return;
+      }
+
+      if (res['temAtualizacao'] == true) {
+        final vRemota = (res['versaoRemota'] ?? '').toString();
+        final cRemoto = (res['codigoRemoto'] as num?)?.toInt() ?? 0;
+        setState(() {
+          _versaoRemotaDisponivel = vRemota;
+          _codigoRemotoDisponivel = cRemoto;
+        });
+        _log('Nova versão disponível: v$vRemota (build $cRemoto).');
+      } else {
+        setState(() {
+          _versaoRemotaDisponivel = null;
+          _codigoRemotoDisponivel = null;
+        });
+        _log('App atualizado: v${res['versaoAtual']} (build ${res['codigoAtual']}).');
+      }
+    } catch (e) {
+      _log('Erro ao verificar atualização: $e');
+    } finally {
+      if (mounted) {
+        setState(() => _checandoUpdate = false);
+      }
+    }
+  }
+
+  Future<void> _instalarAtualizacao() async {
+    if (_instalandoUpdate || _executando) return;
+    if (_statusShizuku != 'PERMITIDO') {
+      _log('Guardião: autorize o Shizuku antes de instalar.');
+      return;
+    }
+
+    setState(() => _instalandoUpdate = true);
+    _log('Guardião: fazendo backup, baixando APK e iniciando instalação via Shizuku...');
+    try {
+      final res = await _channel.invokeMapMethod<String, dynamic>(
+        'aplicarAtualizacao',
+      );
+      if (!mounted || res == null) return;
+      _log('Guardião: ${res['mensagem'] ?? 'sem resposta'}');
+      await _carregarStatusGuardiao();
+    } catch (e) {
+      _log('Erro ao instalar atualização: $e');
+    } finally {
+      if (mounted) {
+        setState(() => _instalandoUpdate = false);
+      }
+    }
   }
 
   Future<void> _carregarPreferencias() async {
@@ -339,13 +467,13 @@ class _AssistenteHomePageState extends State<AssistenteHomePage>
         ? '''
 9. "shell" -> exige "comando" (executa comando shell Android via Shizuku e devolve a saída no próximo passo).
    Prefira "shell" quando for mais rápido e confiável que clicar na interface. Exemplos úteis:
-   - Wi-Fi: "svc wifi enable" / "svc wifi disable"
-   - Dados móveis: "svc data enable" / "svc data disable"
-   - Bluetooth: "cmd bluetooth_manager enable" / "cmd bluetooth_manager disable"
-   - Brilho (0 a 255): "settings put system screen_brightness_mode 0 && settings put system screen_brightness 128"
-   - Volume mídia (0 a 15): "cmd media_session volume --stream 3 --set 8"
-   - Abrir tela de configuração/URL: "am start -a android.settings.WIFI_SETTINGS" ou "am start -a android.intent.action.VIEW -d 'https://...'"
-   - Consultar bateria: "dumpsys battery | grep level"
+- Wi-Fi: "svc wifi enable" / "svc wifi disable"
+- Dados móveis: "svc data enable" / "svc data disable"
+- Bluetooth: "cmd bluetooth_manager enable" / "cmd bluetooth_manager disable"
+- Brilho (0 a 255): "settings put system screen_brightness_mode 0 && settings put system screen_brightness 128"
+- Volume mídia (0 a 15): "cmd media_session volume --stream 3 --set 8"
+- Abrir tela de configuração/URL: "am start -a android.settings.WIFI_SETTINGS" ou "am start -a android.intent.action.VIEW -d 'https://...'"
+- Consultar bateria: "dumpsys battery | grep level"
 10. "ver_tela" -> captura um print da tela atual e envia a imagem no próximo passo (use quando o JSON da tela estiver vazio, confuso ou com ícones sem texto).
 '''
         : '(Shizuku indisponível agora; não use "shell" nem "ver_tela".)';
@@ -813,6 +941,76 @@ ${passo == 1 ? 'Apps instalados (Nome=pacote):\n$listaApps' : ''}
     );
   }
 
+  Widget _buildCardGuardiao() {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.system_update, size: 18, color: Colors.indigoAccent),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Guardião • v$_versaoAtual (build $_codigoAtual)',
+                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                  ),
+                ),
+                TextButton(
+                  onPressed: (_checandoUpdate || _instalandoUpdate)
+                      ? null
+                      : _verificarAtualizacao,
+                  child: Text(_checandoUpdate ? 'Checando...' : 'Verificar'),
+                ),
+              ],
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: const Text(
+                'Auto-atualizar em silêncio (Wi-Fi + tela apagada)',
+                style: TextStyle(fontSize: 13),
+              ),
+              value: _autoUpdateAtivo,
+              onChanged: _alternarAutoUpdate,
+            ),
+            if (_versaoRemotaDisponivel != null) ...[
+              const SizedBox(height: 6),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.tonalIcon(
+                  onPressed: _instalandoUpdate ? null : _instalarAtualizacao,
+                  icon: const Icon(Icons.download),
+                  label: Text(
+                    _instalandoUpdate
+                        ? 'Instalando via Shizuku...'
+                        : 'Instalar v$_versaoRemotaDisponivel (build $_codigoRemotoDisponivel)',
+                  ),
+                ),
+              ),
+            ],
+            if (_ultimoStatusGuardiao.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Último evento: $_ultimoStatusGuardiao',
+                style: const TextStyle(fontSize: 11.5, color: Colors.white70),
+              ),
+            ],
+            if (_versaoBloqueada.isNotEmpty) ...[
+              const SizedBox(height: 2),
+              Text(
+                'Build bloqueado por rollback: $_versaoBloqueada',
+                style: const TextStyle(fontSize: 11.5, color: Colors.amber),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final shizukuOk = _statusShizuku == 'PERMITIDO';
@@ -823,7 +1021,10 @@ ${passo == 1 ? 'Apps instalados (Nome=pacote):\n$listaApps' : ''}
         title: const Text('Braço Direito'),
         actions: [
           IconButton(
-            onPressed: _atualizarStatus,
+            onPressed: () {
+              _atualizarStatus();
+              _carregarStatusGuardiao();
+            },
             icon: const Icon(Icons.refresh),
             tooltip: 'Atualizar status',
           ),
@@ -989,7 +1190,9 @@ ${passo == 1 ? 'Apps instalados (Nome=pacote):\n$listaApps' : ''}
               ),
             ),
           ],
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
+          _buildCardGuardiao(),
+          const SizedBox(height: 10),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [

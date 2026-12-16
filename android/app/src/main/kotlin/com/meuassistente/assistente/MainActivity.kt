@@ -25,6 +25,7 @@ import java.util.Locale
 class MainActivity : FlutterActivity() {
     companion object {
         const val EXTRA_OUVIR_VOZ = "extra_ouvir_voz"
+        const val EXTRA_CHECAGEM_SAUDE = "extra_checagem_saude"
     }
 
     private val CHANNEL = "com.meuassistente/core"
@@ -36,6 +37,7 @@ class MainActivity : FlutterActivity() {
     private var tts: TextToSpeech? = null
     private var ttsPronto = false
     private var pendenteOuvirVoz = false
+    private var modoChecagemSaude = false
 
     private val padroesBloqueadosShell = listOf(
         Regex("""\brm\b"""),
@@ -55,6 +57,9 @@ class MainActivity : FlutterActivity() {
         if (intent?.getBooleanExtra(EXTRA_OUVIR_VOZ, false) == true) {
             pendenteOuvirVoz = true
         }
+        if (intent?.getBooleanExtra(EXTRA_CHECAGEM_SAUDE, false) == true) {
+            modoChecagemSaude = true
+        }
 
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
@@ -70,6 +75,17 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_CHECAGEM_SAUDE, false)) {
+            modoChecagemSaude = true
+            Thread {
+                GuardiaoUpdater.confirmarSaudeAtual(applicationContext)
+                runOnUiThread {
+                    modoChecagemSaude = false
+                    moveTaskToBack(true)
+                }
+            }.start()
+            return
+        }
         if (intent.getBooleanExtra(EXTRA_OUVIR_VOZ, false)) {
             if (methodChannel != null) {
                 runOnUiThread {
@@ -94,6 +110,48 @@ class MainActivity : FlutterActivity() {
         methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         methodChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
+                "ehChecagemSaude" -> {
+                    result.success(modoChecagemSaude)
+                }
+                "confirmarSaudeVersao" -> {
+                    val minimizarDepois = modoChecagemSaude
+                    Thread {
+                        val ok = GuardiaoUpdater.confirmarSaudeAtual(applicationContext)
+                        runOnUiThread {
+                            if (minimizarDepois) {
+                                modoChecagemSaude = false
+                                moveTaskToBack(true)
+                            }
+                            result.success(ok)
+                        }
+                    }.start()
+                }
+                "statusGuardiao" -> {
+                    Thread {
+                        val info = GuardiaoUpdater.obterStatusGuardiao(applicationContext)
+                        runOnUiThread { result.success(info) }
+                    }.start()
+                }
+                "configurarAutoUpdate" -> {
+                    val ativo = call.argument<Boolean>("ativo") ?: true
+                    GuardiaoUpdater.configurarAutoUpdate(applicationContext, ativo)
+                    result.success(ativo)
+                }
+                "verificarAtualizacao" -> {
+                    Thread {
+                        val res = GuardiaoUpdater.verificarAtualizacao(applicationContext)
+                        runOnUiThread { result.success(res) }
+                    }.start()
+                }
+                "aplicarAtualizacao" -> {
+                    Thread {
+                        val res = GuardiaoUpdater.baixarEInstalar(
+                            context = applicationContext,
+                            somenteTelaDesligada = false
+                        )
+                        runOnUiThread { result.success(res) }
+                    }.start()
+                }
                 "statusServicos" -> {
                     val acessibilidade = AssistenteAccessibilityService.instance != null
                     val shizukuStatus = when {
