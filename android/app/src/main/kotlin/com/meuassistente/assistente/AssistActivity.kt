@@ -18,7 +18,7 @@ class AssistActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        if (AssistenteForegroundService.estaAtivamenteExecutando()) {
+        if (AssistenteForegroundService.emExecucao) {
             Toast.makeText(
                 this,
                 "Braço Direito já está executando. Use 'Parar' na notificação.",
@@ -35,7 +35,7 @@ class AssistActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (!aguardandoVoz && !AssistenteForegroundService.estaAtivamenteExecutando()) {
+        if (!aguardandoVoz && !AssistenteForegroundService.emExecucao) {
             iniciarReconhecimentoVoz()
         }
     }
@@ -79,37 +79,20 @@ class AssistActivity : Activity() {
             ""
         }
 
-        if (texto.isEmpty()) {
-            fecharSilencioso()
-            return
-        }
-
-        // Inicia o Foreground Service ainda em primeiro plano (exigência do Android 14+)
-        val servicoIntent = Intent(this, AssistenteForegroundService::class.java).apply {
-            action = AssistenteForegroundService.ACTION_START
-            putExtra(AssistenteForegroundService.EXTRA_TEXTO, "Iniciando: $texto")
-            putExtra(AssistenteForegroundService.EXTRA_CONFIRMADO_DART, false)
-        }
-        try {
-            startForegroundService(servicoIntent)
-        } catch (_: Exception) {
-        }
-
-        // Grava na fila segura antes de tentar despachar
-        MainActivity.registrarComandoRapido(texto, minimizar = true)
-
-        val despachado = MainActivity.despacharComandoRapidoSePronto()
-        if (!despachado) {
-            val mainIntent = Intent(this, MainActivity::class.java).apply {
-                addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP
-                )
-                putExtra(MainActivity.EXTRA_COMANDO_RAPIDO, texto)
-                putExtra(MainActivity.EXTRA_MINIMIZAR_APOS_INICIO, true)
+        if (texto.isNotEmpty()) {
+            val servicoIntent = Intent(this, AssistenteForegroundService::class.java).apply {
+                action = AssistenteForegroundService.ACTION_EXECUTAR_COMANDO
+                putExtra(AssistenteForegroundService.EXTRA_COMANDO, texto)
             }
-            startActivity(mainIntent)
+            try {
+                startForegroundService(servicoIntent)
+            } catch (_: Exception) {
+                Toast.makeText(
+                    this,
+                    "Não foi possível iniciar o Braço Direito em segundo plano.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
 
         fecharSilencioso()

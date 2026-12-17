@@ -17,77 +17,94 @@ class AssistenteForegroundService : Service() {
     companion object {
         const val CHANNEL_ID = "braco_direito_execucao"
         const val NOTIFICATION_ID = 4041
+        const val ACTION_EXECUTAR_COMANDO = "com.meuassistente.assistente.EXECUTAR_COMANDO"
         const val ACTION_START = "com.meuassistente.assistente.START"
         const val ACTION_UPDATE = "com.meuassistente.assistente.UPDATE"
         const val ACTION_STOP = "com.meuassistente.assistente.STOP"
         const val ACTION_STOP_USER = "com.meuassistente.assistente.STOP_USER"
         const val EXTRA_TEXTO = "texto"
-        const val EXTRA_CONFIRMADO_DART = "confirmado_dart"
+        const val EXTRA_COMANDO = "comando"
 
         @Volatile
         var canceladoPelaNotificacao: Boolean = false
 
         @Volatile
         var emExecucao: Boolean = false
-
-        @Volatile
-        var confirmadoPeloDart: Boolean = false
-
-        @Volatile
-        var ultimaAtividadeMs: Long = 0L
-
-        fun estaAtivamenteExecutando(): Boolean {
-            if (!emExecucao) return false
-            if (confirmadoPeloDart) return true
-            return (System.currentTimeMillis() - ultimaAtividadeMs) < 10_000L
-        }
     }
+
+    private var threadExecucao: Thread? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val acao = intent?.action ?: ACTION_START
-        val texto = intent?.getStringExtra(EXTRA_TEXTO) ?: "Executando tarefa..."
 
         when (acao) {
-            ACTION_START -> {
+            ACTION_EXECUTAR_COMANDO -> {
+                val comando = intent?.getStringExtra(EXTRA_COMANDO)?.trim().orEmpty()
+                garantirCanal()
+
+                if (emExecucao) {
+                    iniciarForeground("Executando tarefa atual...")
+                    return START_NOT_STICKY
+                }
+
+                if (comando.isEmpty()) {
+                    iniciarForeground("Comando vazio")
+                    encerrarServico()
+                    return START_NOT_STICKY
+                }
+
                 canceladoPelaNotificacao = false
                 emExecucao = true
-                confirmadoPeloDart =
-                    intent?.getBooleanExtra(EXTRA_CONFIRMADO_DART, false) == true
-                ultimaAtividadeMs = System.currentTimeMillis()
-                garantirCanal()
-                val notificacao = criarNotificacao(texto)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        notificacao,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-                    )
-                } else {
-                    startForeground(NOTIFICATION_ID, notificacao)
+                iniciarForeground("Iniciando: $comando")
+
+                val worker = Thread {
+                    try {
+                        AgenteExecutor.executar(
+                            context = applicationContext,
+                            objetivoRaw = comando,
+                            deveParar = { canceladoPelaNotificacao || !emExecucao },
+                            aoAtualizarNotificacao = { textoStatus ->
+                                if (emExecucao && !canceladoPelaNotificacao) {
+                                    atualizarNotificacao(textoStatus)
+                                }
+                            }
+                        )
+                    } finally {
+                        emExecucao = false
+                        threadExecucao = null
+                        encerrarServico()
+                    }
                 }
+                threadExecucao = worker
+                worker.start()
             }
-            ACTION_UPDATE -> {
+
+            ACTION_START -> {
+                val texto = intent?.getStringExtra(EXTRA_TEXTO) ?: "Executando tarefa..."
+                canceladoPelaNotificacao = false
                 emExecucao = true
-                confirmadoPeloDart = true
-                ultimaAtividadeMs = System.currentTimeMillis()
                 garantirCanal()
-                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.notify(NOTIFICATION_ID, criarNotificacao(texto))
+                iniciarForeground(texto)
             }
+
+            ACTION_UPDATE -> {
+                val texto = intent?.getStringExtra(EXTRA_TEXTO) ?: "Executando..."
+                atualizarNotificacao(texto)
+            }
+
             ACTION_STOP_USER -> {
                 canceladoPelaNotificacao = true
                 emExecucao = false
-                confirmadoPeloDart = false
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                threadExecucao?.interrupt()
+                encerrarServico()
             }
+
             ACTION_STOP -> {
                 emExecucao = false
-                confirmadoPeloDart = false
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                threadExecucao?.interrupt()
+                encerrarServico()
             }
         }
         return START_NOT_STICKY
@@ -95,8 +112,39 @@ class AssistenteForegroundService : Service() {
 
     override fun onDestroy() {
         emExecucao = false
-        confirmadoPeloDart = false
+        threadExecucao?.interrupt()
+        threadExecucao = null
         super.onDestroy()
+    }
+
+    private fun iniciarForeground(texto: String) {
+        val notificacao = criarNotificacao(texto)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notificacao,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notificacao)
+        }
+    }
+
+    private fun atualizarNotificacao(texto: String) {
+        try {
+            garantirCanal()
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIFICATION_ID, criarNotificacao(texto))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun encerrarServico() {
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (_: Exception) {
+        }
+        stopSelf()
     }
 
     private fun garantirCanal() {
