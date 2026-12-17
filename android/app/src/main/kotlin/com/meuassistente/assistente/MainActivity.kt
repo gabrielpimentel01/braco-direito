@@ -26,6 +26,24 @@ class MainActivity : FlutterActivity() {
     companion object {
         const val EXTRA_OUVIR_VOZ = "extra_ouvir_voz"
         const val EXTRA_CHECAGEM_SAUDE = "extra_checagem_saude"
+        const val EXTRA_COMANDO_RAPIDO = "extra_comando_rapido"
+        const val EXTRA_MINIMIZAR_APOS_INICIO = "extra_minimizar_apos_inicio"
+
+        @Volatile
+        private var instanciaAtiva: MainActivity? = null
+
+        @Volatile
+        private var flutterPronto: Boolean = false
+
+        fun despacharComandoRapido(comando: String): Boolean {
+            val act = instanciaAtiva ?: return false
+            if (!flutterPronto || act.isFinishing || act.isDestroyed) return false
+            val canal = act.methodChannel ?: return false
+            act.runOnUiThread {
+                canal.invokeMethod("executarComandoRapido", comando)
+            }
+            return true
+        }
     }
 
     private val CHANNEL = "com.meuassistente/core"
@@ -38,6 +56,8 @@ class MainActivity : FlutterActivity() {
     private var ttsPronto = false
     private var pendenteOuvirVoz = false
     private var modoChecagemSaude = false
+    private var comandoRapidoPendente: String? = null
+    private var minimizarAposComandoRapido = false
 
     private val padroesBloqueadosShell = listOf(
         Regex("""\brm\b"""),
@@ -53,12 +73,19 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        instanciaAtiva = this
 
         if (intent?.getBooleanExtra(EXTRA_OUVIR_VOZ, false) == true) {
             pendenteOuvirVoz = true
         }
         if (intent?.getBooleanExtra(EXTRA_CHECAGEM_SAUDE, false) == true) {
             modoChecagemSaude = true
+        }
+        val cmdInicial = intent?.getStringExtra(EXTRA_COMANDO_RAPIDO)?.trim()
+        if (!cmdInicial.isNullOrEmpty()) {
+            comandoRapidoPendente = cmdInicial
+            minimizarAposComandoRapido =
+                intent?.getBooleanExtra(EXTRA_MINIMIZAR_APOS_INICIO, false) == true
         }
 
         tts = TextToSpeech(this) { status ->
@@ -86,8 +113,24 @@ class MainActivity : FlutterActivity() {
             }.start()
             return
         }
+
+        val cmd = intent.getStringExtra(EXTRA_COMANDO_RAPIDO)?.trim()
+        if (!cmd.isNullOrEmpty()) {
+            val minimizar = intent.getBooleanExtra(EXTRA_MINIMIZAR_APOS_INICIO, false)
+            if (flutterPronto && methodChannel != null) {
+                if (minimizar) moveTaskToBack(true)
+                runOnUiThread {
+                    methodChannel?.invokeMethod("executarComandoRapido", cmd)
+                }
+            } else {
+                comandoRapidoPendente = cmd
+                minimizarAposComandoRapido = minimizar
+            }
+            return
+        }
+
         if (intent.getBooleanExtra(EXTRA_OUVIR_VOZ, false)) {
-            if (methodChannel != null) {
+            if (flutterPronto && methodChannel != null) {
                 runOnUiThread {
                     methodChannel?.invokeMethod("dispararVoz", null)
                 }
@@ -98,6 +141,10 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        if (instanciaAtiva === this) {
+            instanciaAtiva = null
+            flutterPronto = false
+        }
         tts?.stop()
         tts?.shutdown()
         tts = null
@@ -110,6 +157,45 @@ class MainActivity : FlutterActivity() {
         methodChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
         methodChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
+                "marcarPronto" -> {
+                    flutterPronto = true
+                    result.success(true)
+                }
+                "consumirComandoRapido" -> {
+                    val cmd = comandoRapidoPendente
+                    val min = minimizarAposComandoRapido
+                    comandoRapidoPendente = null
+                    minimizarAposComandoRapido = false
+                    result.success(
+                        mapOf(
+                            "comando" to (cmd ?: ""),
+                            "minimizar" to min
+                        )
+                    )
+                }
+                "minimizarApp" -> {
+                    moveTaskToBack(true)
+                    result.success(true)
+                }
+                "abrirConfigAssistente" -> {
+                    try {
+                        val intent = Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        try {
+                            val fallback = Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(fallback)
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
+                }
                 "ehChecagemSaude" -> {
                     result.success(modoChecagemSaude)
                 }
@@ -224,13 +310,22 @@ class MainActivity : FlutterActivity() {
                 "iniciarServico" -> {
                     val texto = call.argument<String>("texto") ?: "Executando tarefa..."
                     try {
-                        val intent = Intent(this, AssistenteForegroundService::class.java).apply {
-                            action = AssistenteForegroundService.ACTION_START
-                            putExtra(AssistenteForegroundService.EXTRA_TEXTO, texto)
+                        if (AssistenteForegroundService.emExecucao) {
+                            AssistenteForegroundService.canceladoPelaNotificacao = false
+                            val intent = Intent(this, AssistenteForegroundService::class.java).apply {
+                                action = AssistenteForegroundService.ACTION_UPDATE
+                                putExtra(AssistenteForegroundService.EXTRA_TEXTO, texto)
+                            }
+                            startService(intent)
+                        } else {
+                            val intent = Intent(this, AssistenteForegroundService::class.java).apply {
+                                action = AssistenteForegroundService.ACTION_START
+                                putExtra(AssistenteForegroundService.EXTRA_TEXTO, texto)
+                            }
+                            startForegroundService(intent)
                         }
-                        startForegroundService(intent)
                         result.success(true)
-                    } catch (e: Exception) {
+                    } catch (_: Exception) {
                         result.success(false)
                     }
                 }
@@ -243,7 +338,7 @@ class MainActivity : FlutterActivity() {
                         }
                         startService(intent)
                         result.success(true)
-                    } catch (e: Exception) {
+                    } catch (_: Exception) {
                         result.success(false)
                     }
                 }
@@ -276,8 +371,9 @@ class MainActivity : FlutterActivity() {
                     }
                     try {
                         voiceResult = result
+                        @Suppress("DEPRECATION")
                         startActivityForResult(intent, REQ_VOZ)
-                    } catch (e: ActivityNotFoundException) {
+                    } catch (_: ActivityNotFoundException) {
                         voiceResult = null
                         result.error(
                             "SEM_VOZ",
@@ -371,6 +467,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_VOZ) {

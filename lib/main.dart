@@ -104,6 +104,22 @@ class _AssistenteHomePageState extends State<AssistenteHomePage>
 
     if (modoSaude) return;
 
+    await _channel.invokeMethod('marcarPronto');
+
+    final rapido = await _channel.invokeMapMethod<String, dynamic>(
+      'consumirComandoRapido',
+    );
+    final cmdRapido = (rapido?['comando'] ?? '').toString().trim();
+    final minimizar = rapido?['minimizar'] == true;
+    if (cmdRapido.isNotEmpty && mounted) {
+      if (minimizar) {
+        await _channel.invokeMethod('minimizarApp');
+        await Future.delayed(const Duration(milliseconds: 550));
+      }
+      await _executarComandoRapido(cmdRapido);
+      return;
+    }
+
     await _channel.invokeMethod('pedirNotificacao');
     await Future.delayed(const Duration(milliseconds: 350));
     final gatilho =
@@ -119,6 +135,42 @@ class _AssistenteHomePageState extends State<AssistenteHomePage>
       if (mounted) {
         await _ouvirVoz(forcarExecucao: true);
       }
+    } else if (call.method == 'executarComandoRapido') {
+      final comando = (call.arguments ?? '').toString().trim();
+      if (comando.isNotEmpty && mounted) {
+        await Future.delayed(const Duration(milliseconds: 350));
+        await _executarComandoRapido(comando);
+      }
+    }
+  }
+
+  Future<void> _executarComandoRapido(String comando) async {
+    if (_executando) {
+      _log('Já existe um comando em andamento.');
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _comandoController.text = comando;
+      });
+    } else {
+      _comandoController.text = comando;
+    }
+    _log('Atalho rápido: "$comando"');
+    await _executarObjetivo();
+  }
+
+  Future<void> _abrirConfigAssistente() async {
+    try {
+      final ok =
+          await _channel.invokeMethod<bool>('abrirConfigAssistente') ?? false;
+      if (!ok) {
+        _log(
+          'Abra Configurações > Apps > Apps padrão > Assistente digital e escolha Braço Direito.',
+        );
+      }
+    } catch (e) {
+      _log('Erro ao abrir ajustes de assistente: $e');
     }
   }
 
@@ -653,16 +705,22 @@ ${passo == 1 ? 'Apps instalados (Nome=pacote):\n$listaApps' : ''}
     final objetivo = _comandoController.text.trim();
 
     if (apiKey.isEmpty) {
+      await _channel.invokeMethod('pararServico');
       _log('Informe sua chave gratuita da API do Gemini.');
+      if (_falarResposta) {
+        await _falar('Configure sua chave da API no Braço Direito.');
+      }
       return;
     }
     if (objetivo.isEmpty) {
+      await _channel.invokeMethod('pararServico');
       _log('Digite ou fale um comando para o assistente.');
       return;
     }
 
     final acessibilidadeOk = await _garantirAcessibilidade();
     if (!acessibilidadeOk) {
+      await _channel.invokeMethod('pararServico');
       _log('Ative o Serviço de Acessibilidade antes de executar.');
       if (_falarResposta) {
         await _falar('A acessibilidade está desligada. Ative para continuar.');
@@ -673,10 +731,15 @@ ${passo == 1 ? 'Apps instalados (Nome=pacote):\n$listaApps' : ''}
     await _salvarPreferencias();
     await _channel.invokeMethod('pararFala');
 
-    setState(() {
+    if (mounted) {
+      setState(() {
+        _executando = true;
+        _cancelarSolicitado = false;
+      });
+    } else {
       _executando = true;
       _cancelarSolicitado = false;
-    });
+    }
 
     await _channel.invokeMethod('iniciarServico', {
       'texto': 'Iniciando: $objetivo',
@@ -891,6 +954,8 @@ ${passo == 1 ? 'Apps instalados (Nome=pacote):\n$listaApps' : ''}
         setState(() {
           _executando = false;
         });
+      } else {
+        _executando = false;
       }
     }
   }
@@ -1191,6 +1256,12 @@ ${passo == 1 ? 'Apps instalados (Nome=pacote):\n$listaApps' : ''}
             ),
           ],
           const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: _abrirConfigAssistente,
+            icon: const Icon(Icons.power_settings_new),
+            label: const Text('Definir no botão Power (Assistente Padrão)'),
+          ),
+          const SizedBox(height: 8),
           _buildCardGuardiao(),
           const SizedBox(height: 10),
           Row(
