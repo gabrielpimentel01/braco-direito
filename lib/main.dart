@@ -102,22 +102,17 @@ class _AssistenteHomePageState extends State<AssistenteHomePage>
       await _garantirAcessibilidade();
     }
 
-    if (modoSaude) return;
-
+    // Marca pronto SEMPRE, inclusive após abertura automática do Guardião
     await _channel.invokeMethod('marcarPronto');
 
-    final rapido = await _channel.invokeMapMethod<String, dynamic>(
-      'consumirComandoRapido',
-    );
-    final cmdRapido = (rapido?['comando'] ?? '').toString().trim();
-    final minimizar = rapido?['minimizar'] == true;
-    if (cmdRapido.isNotEmpty && mounted) {
-      if (minimizar) {
-        await _channel.invokeMethod('minimizarApp');
-        await Future.delayed(const Duration(milliseconds: 550));
-      }
-      await _executarComandoRapido(cmdRapido);
-      return;
+    final consumiuRapido = await _verificarComandoRapidoPendente();
+    if (consumiuRapido) return;
+
+    if (modoSaude) return;
+
+    // Limpa eventual notificação presa de execução anterior sem tarefa ativa
+    if (!_executando) {
+      await _channel.invokeMethod('pararServico');
     }
 
     await _channel.invokeMethod('pedirNotificacao');
@@ -127,6 +122,22 @@ class _AssistenteHomePageState extends State<AssistenteHomePage>
     if (gatilho && mounted) {
       await _ouvirVoz(forcarExecucao: true);
     }
+  }
+
+  Future<bool> _verificarComandoRapidoPendente() async {
+    if (_executando) return false;
+    final rapido = await _channel.invokeMapMethod<String, dynamic>(
+      'consumirComandoRapido',
+    );
+    final cmdRapido = (rapido?['comando'] ?? '').toString().trim();
+    final minimizar = rapido?['minimizar'] == true;
+    if (cmdRapido.isEmpty || !mounted) return false;
+    if (minimizar) {
+      await _channel.invokeMethod('minimizarApp');
+      await Future.delayed(const Duration(milliseconds: 550));
+    }
+    await _executarComandoRapido(cmdRapido);
+    return true;
   }
 
   Future<dynamic> _tratarChamadaNativa(MethodCall call) async {
@@ -189,6 +200,7 @@ class _AssistenteHomePageState extends State<AssistenteHomePage>
     if (state == AppLifecycleState.resumed) {
       _atualizarStatus();
       _carregarStatusGuardiao();
+      _verificarComandoRapidoPendente();
     }
   }
 
@@ -437,7 +449,7 @@ class _AssistenteHomePageState extends State<AssistenteHomePage>
         }
       }
       itens.sort();
-      return itens.take(150).join(', ');
+      return itens.take(400).join(', ');
     } catch (_) {
       return '';
     }
@@ -947,6 +959,9 @@ ${passo == 1 ? 'Apps instalados (Nome=pacote):\n$listaApps' : ''}
       _log('Erro durante execução: $e');
       if (mounted) {
         setState(() => _ultimaResposta = 'Erro: $e');
+      }
+      if (_falarResposta) {
+        await _falar('Erro ao executar o comando. Veja os logs no app.');
       }
     } finally {
       await _channel.invokeMethod('pararServico');

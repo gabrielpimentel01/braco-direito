@@ -29,18 +29,50 @@ class MainActivity : FlutterActivity() {
         const val EXTRA_COMANDO_RAPIDO = "extra_comando_rapido"
         const val EXTRA_MINIMIZAR_APOS_INICIO = "extra_minimizar_apos_inicio"
 
+        private val filaLock = Any()
+        private var comandoFila: String? = null
+        private var minimizarFila: Boolean = false
+
         @Volatile
         private var instanciaAtiva: MainActivity? = null
 
         @Volatile
         private var flutterPronto: Boolean = false
 
-        fun despacharComandoRapido(comando: String): Boolean {
+        fun registrarComandoRapido(comando: String, minimizar: Boolean) {
+            synchronized(filaLock) {
+                comandoFila = comando.trim()
+                minimizarFila = minimizar
+            }
+        }
+
+        fun registrarComandoRapidoSeVazio(comando: String, minimizar: Boolean) {
+            synchronized(filaLock) {
+                if (comandoFila.isNullOrEmpty()) {
+                    comandoFila = comando.trim()
+                    minimizarFila = minimizar
+                }
+            }
+        }
+
+        fun consumirFilaComando(): Pair<String, Boolean> {
+            return synchronized(filaLock) {
+                val cmd = comandoFila.orEmpty()
+                val min = minimizarFila
+                comandoFila = null
+                minimizarFila = false
+                Pair(cmd, min)
+            }
+        }
+
+        fun despacharComandoRapidoSePronto(): Boolean {
             val act = instanciaAtiva ?: return false
             if (!flutterPronto || act.isFinishing || act.isDestroyed) return false
             val canal = act.methodChannel ?: return false
+            val (cmd, _) = consumirFilaComando()
+            if (cmd.isEmpty()) return false
             act.runOnUiThread {
-                canal.invokeMethod("executarComandoRapido", comando)
+                canal.invokeMethod("executarComandoRapido", cmd)
             }
             return true
         }
@@ -54,10 +86,9 @@ class MainActivity : FlutterActivity() {
     private var voiceResult: MethodChannel.Result? = null
     private var tts: TextToSpeech? = null
     private var ttsPronto = false
+    private var falaPendente: String? = null
     private var pendenteOuvirVoz = false
     private var modoChecagemSaude = false
-    private var comandoRapidoPendente: String? = null
-    private var minimizarAposComandoRapido = false
 
     private val padroesBloqueadosShell = listOf(
         Regex("""\brm\b"""),
@@ -72,9 +103,7 @@ class MainActivity : FlutterActivity() {
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        instanciaAtiva = this
-
+        // Lê os extras ANTES de super.onCreate (o FlutterEngine inicia dentro do super)
         if (intent?.getBooleanExtra(EXTRA_OUVIR_VOZ, false) == true) {
             pendenteOuvirVoz = true
         }
@@ -83,10 +112,13 @@ class MainActivity : FlutterActivity() {
         }
         val cmdInicial = intent?.getStringExtra(EXTRA_COMANDO_RAPIDO)?.trim()
         if (!cmdInicial.isNullOrEmpty()) {
-            comandoRapidoPendente = cmdInicial
-            minimizarAposComandoRapido =
+            val minimizar =
                 intent?.getBooleanExtra(EXTRA_MINIMIZAR_APOS_INICIO, false) == true
+            registrarComandoRapidoSeVazio(cmdInicial, minimizar)
         }
+
+        super.onCreate(savedInstanceState)
+        instanciaAtiva = this
 
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
@@ -95,6 +127,11 @@ class MainActivity : FlutterActivity() {
                     tts?.setLanguage(Locale.getDefault())
                 }
                 ttsPronto = true
+                val pendente = falaPendente
+                falaPendente = null
+                if (!pendente.isNullOrEmpty()) {
+                    tts?.speak(pendente, TextToSpeech.QUEUE_FLUSH, null, "braco_direito_tts")
+                }
             }
         }
     }
@@ -117,14 +154,15 @@ class MainActivity : FlutterActivity() {
         val cmd = intent.getStringExtra(EXTRA_COMANDO_RAPIDO)?.trim()
         if (!cmd.isNullOrEmpty()) {
             val minimizar = intent.getBooleanExtra(EXTRA_MINIMIZAR_APOS_INICIO, false)
+            registrarComandoRapidoSeVazio(cmd, minimizar)
             if (flutterPronto && methodChannel != null) {
-                if (minimizar) moveTaskToBack(true)
-                runOnUiThread {
-                    methodChannel?.invokeMethod("executarComandoRapido", cmd)
+                val (cmdFila, minFila) = consumirFilaComando()
+                if (cmdFila.isNotEmpty()) {
+                    if (minFila) moveTaskToBack(true)
+                    runOnUiThread {
+                        methodChannel?.invokeMethod("executarComandoRapido", cmdFila)
+                    }
                 }
-            } else {
-                comandoRapidoPendente = cmd
-                minimizarAposComandoRapido = minimizar
             }
             return
         }
@@ -162,13 +200,10 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "consumirComandoRapido" -> {
-                    val cmd = comandoRapidoPendente
-                    val min = minimizarAposComandoRapido
-                    comandoRapidoPendente = null
-                    minimizarAposComandoRapido = false
+                    val (cmd, min) = consumirFilaComando()
                     result.success(
                         mapOf(
-                            "comando" to (cmd ?: ""),
+                            "comando" to cmd,
                             "minimizar" to min
                         )
                     )
@@ -271,14 +306,18 @@ class MainActivity : FlutterActivity() {
                 }
                 "falar" -> {
                     val texto = call.argument<String>("texto")?.trim().orEmpty()
-                    if (ttsPronto && texto.isNotEmpty()) {
+                    if (texto.isEmpty()) {
+                        result.success(false)
+                    } else if (ttsPronto) {
                         tts?.speak(texto, TextToSpeech.QUEUE_FLUSH, null, "braco_direito_tts")
                         result.success(true)
                     } else {
-                        result.success(false)
+                        falaPendente = texto
+                        result.success(true)
                     }
                 }
                 "pararFala" -> {
+                    falaPendente = null
                     tts?.stop()
                     result.success(true)
                 }
@@ -321,6 +360,7 @@ class MainActivity : FlutterActivity() {
                             val intent = Intent(this, AssistenteForegroundService::class.java).apply {
                                 action = AssistenteForegroundService.ACTION_START
                                 putExtra(AssistenteForegroundService.EXTRA_TEXTO, texto)
+                                putExtra(AssistenteForegroundService.EXTRA_CONFIRMADO_DART, true)
                             }
                             startForegroundService(intent)
                         }
@@ -437,17 +477,52 @@ class MainActivity : FlutterActivity() {
                     result.success(lista.toString())
                 }
                 "abrirApp" -> {
-                    val pacote = call.argument<String>("pacote")
+                    val pacote = call.argument<String>("pacote")?.trim()
                     if (pacote.isNullOrBlank()) {
                         result.success(false)
                     } else {
                         val launchIntent = packageManager.getLaunchIntentForPackage(pacote)
-                        if (launchIntent != null) {
-                            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            startActivity(launchIntent)
-                            result.success(true)
-                        } else {
+                        if (launchIntent == null) {
                             result.success(false)
+                        } else {
+                            val componente = launchIntent.component?.flattenToShortString()
+                            val componenteSeguro = !componente.isNullOrEmpty() &&
+                                componente.all {
+                                    it.isLetterOrDigit() ||
+                                        it == '.' ||
+                                        it == '_' ||
+                                        it == '/' ||
+                                        it == '$' ||
+                                        it == '-'
+                                }
+                            if (shizukuDisponivel() && componenteSeguro) {
+                                Thread {
+                                    val (code, _, _) = executarShizukuBruto(
+                                        "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n '$componente'"
+                                    )
+                                    runOnUiThread {
+                                        if (code == 0) {
+                                            result.success(true)
+                                        } else {
+                                            try {
+                                                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                startActivity(launchIntent)
+                                                result.success(true)
+                                            } catch (_: Exception) {
+                                                result.success(false)
+                                            }
+                                        }
+                                    }
+                                }.start()
+                            } else {
+                                try {
+                                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    startActivity(launchIntent)
+                                    result.success(true)
+                                } catch (_: Exception) {
+                                    result.success(false)
+                                }
+                            }
                         }
                     }
                 }

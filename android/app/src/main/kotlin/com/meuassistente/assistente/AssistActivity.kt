@@ -18,7 +18,7 @@ class AssistActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        if (AssistenteForegroundService.emExecucao) {
+        if (AssistenteForegroundService.estaAtivamenteExecutando()) {
             Toast.makeText(
                 this,
                 "Braço Direito já está executando. Use 'Parar' na notificação.",
@@ -35,7 +35,7 @@ class AssistActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (!aguardandoVoz && !AssistenteForegroundService.emExecucao) {
+        if (!aguardandoVoz && !AssistenteForegroundService.estaAtivamenteExecutando()) {
             iniciarReconhecimentoVoz()
         }
     }
@@ -84,17 +84,21 @@ class AssistActivity : Activity() {
             return
         }
 
-        // Inicia o Foreground Service ainda em primeiro plano (evita bloqueio no Android 14+)
+        // Inicia o Foreground Service ainda em primeiro plano (exigência do Android 14+)
         val servicoIntent = Intent(this, AssistenteForegroundService::class.java).apply {
             action = AssistenteForegroundService.ACTION_START
             putExtra(AssistenteForegroundService.EXTRA_TEXTO, "Iniciando: $texto")
+            putExtra(AssistenteForegroundService.EXTRA_CONFIRMADO_DART, false)
         }
         try {
             startForegroundService(servicoIntent)
         } catch (_: Exception) {
         }
 
-        val despachado = MainActivity.despacharComandoRapido(texto)
+        // Grava na fila segura antes de tentar despachar
+        MainActivity.registrarComandoRapido(texto, minimizar = true)
+
+        val despachado = MainActivity.despacharComandoRapidoSePronto()
         if (!despachado) {
             val mainIntent = Intent(this, MainActivity::class.java).apply {
                 addFlags(

@@ -22,12 +22,25 @@ class AssistenteForegroundService : Service() {
         const val ACTION_STOP = "com.meuassistente.assistente.STOP"
         const val ACTION_STOP_USER = "com.meuassistente.assistente.STOP_USER"
         const val EXTRA_TEXTO = "texto"
+        const val EXTRA_CONFIRMADO_DART = "confirmado_dart"
 
         @Volatile
         var canceladoPelaNotificacao: Boolean = false
 
         @Volatile
         var emExecucao: Boolean = false
+
+        @Volatile
+        var confirmadoPeloDart: Boolean = false
+
+        @Volatile
+        var ultimaAtividadeMs: Long = 0L
+
+        fun estaAtivamenteExecutando(): Boolean {
+            if (!emExecucao) return false
+            if (confirmadoPeloDart) return true
+            return (System.currentTimeMillis() - ultimaAtividadeMs) < 10_000L
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -40,6 +53,9 @@ class AssistenteForegroundService : Service() {
             ACTION_START -> {
                 canceladoPelaNotificacao = false
                 emExecucao = true
+                confirmadoPeloDart =
+                    intent?.getBooleanExtra(EXTRA_CONFIRMADO_DART, false) == true
+                ultimaAtividadeMs = System.currentTimeMillis()
                 garantirCanal()
                 val notificacao = criarNotificacao(texto)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -53,6 +69,9 @@ class AssistenteForegroundService : Service() {
                 }
             }
             ACTION_UPDATE -> {
+                emExecucao = true
+                confirmadoPeloDart = true
+                ultimaAtividadeMs = System.currentTimeMillis()
                 garantirCanal()
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.notify(NOTIFICATION_ID, criarNotificacao(texto))
@@ -60,11 +79,13 @@ class AssistenteForegroundService : Service() {
             ACTION_STOP_USER -> {
                 canceladoPelaNotificacao = true
                 emExecucao = false
+                confirmadoPeloDart = false
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
             ACTION_STOP -> {
                 emExecucao = false
+                confirmadoPeloDart = false
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
@@ -74,6 +95,7 @@ class AssistenteForegroundService : Service() {
 
     override fun onDestroy() {
         emExecucao = false
+        confirmadoPeloDart = false
         super.onDestroy()
     }
 
